@@ -1,6 +1,7 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <Servo.h>
+#include <DHT.h>
 
 //================ WIFI ==================
 const char* ssid = "IoT Home";
@@ -14,6 +15,18 @@ const int servoPin = D6;
 
 //================ CAM BIEN MUA =========
 const int rainSensor = D5;
+
+//================ CAM BIEN MOI TRUONG ===
+const int dhtPin = D4;
+const int dhtType = DHT11; // Doi thanh DHT22 neu dung cam bien DHT22
+const int airQualityPin = A0; // MQ-2/MQ-135 ket noi chan analog A0
+DHT dht(dhtPin, dhtType);
+
+float temperature = 0;
+float humidity = 0;
+int airQuality = 0;
+unsigned long lastSensorRead = 0;
+const unsigned long SENSOR_INTERVAL = 2000;
 
 //================ RELAY (MOTOR) ========
 const int relayPin = D1;
@@ -31,7 +44,7 @@ bool lastIRState = HIGH;
 const int OPEN_ANGLE = 180;
 const int CLOSE_ANGLE = 0;
 
-// trạng thái servo để tránh spam
+// trang thai servo de tranh spam
 bool servoClosed = false;
 
 // debounce IR
@@ -39,90 +52,99 @@ unsigned long lastIRTime = 0;
 
 //========================================
 
+String boolText(bool value, const String& enabled, const String& disabled)
+{
+  return value ? enabled : disabled;
+}
+
+String airQualityLabel(int value)
+{
+  if(value < 350) return "Tot";
+  if(value < 650) return "Trung binh";
+  return "Canh bao";
+}
+
+String weatherLabel(bool rain)
+{
+  if(rain) return "Dang co mua";
+  if(temperature >= 35) return "Nang nong";
+  if(humidity >= 80) return "Am cao";
+  return "Troi dep";
+}
+
+void readEnvironmentSensors()
+{
+  if(millis() - lastSensorRead < SENSOR_INTERVAL) return;
+
+  float newHumidity = dht.readHumidity();
+  float newTemperature = dht.readTemperature();
+
+  if(!isnan(newHumidity)) humidity = newHumidity;
+  if(!isnan(newTemperature)) temperature = newTemperature;
+
+  airQuality = analogRead(airQualityPin);
+  lastSensorRead = millis();
+}
+
+String jsonStatus()
+{
+  bool rain = (digitalRead(rainSensor) == LOW);
+  String json = "{";
+  json += "\"rain\":" + String(rain ? "true" : "false") + ",";
+  json += "\"weather\":\"" + weatherLabel(rain) + "\",";
+  json += "\"temperature\":" + String(temperature, 1) + ",";
+  json += "\"humidity\":" + String(humidity, 1) + ",";
+  json += "\"airQuality\":" + String(airQuality) + ",";
+  json += "\"airQualityLabel\":\"" + airQualityLabel(airQuality) + "\",";
+  json += "\"servoClosed\":" + String(servoClosed ? "true" : "false") + ",";
+  json += "\"motorState\":" + String(motorState ? "true" : "false") + ",";
+  json += "\"ledState\":" + String(ledState ? "true" : "false") + ",";
+  json += "\"uptime\":" + String(millis() / 1000);
+  json += "}";
+  return json;
+}
+
+void handleStatus()
+{
+  readEnvironmentSensors();
+  server.send(200, "application/json", jsonStatus());
+}
+
 void handleRoot()
 {
-  String html = "<!DOCTYPE html><html><head>";
-  html += "<meta charset='UTF-8'>";
-  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-  html += "<title>IoT Home</title>";
+  readEnvironmentSensors();
 
-  html += "<style>";
-  html += "body{margin:0;font-family:Arial;background:#e8edf3;}";
-  html += ".container{width:95%;max-width:700px;margin:auto;padding:20px;}";
-  html += "h1{text-align:center;background:#1976D2;color:white;padding:18px;border-radius:12px;}";
-  html += ".card{background:white;border-radius:15px;padding:18px;margin-top:18px;";
-  html += "box-shadow:0 4px 10px rgba(0,0,0,0.15);}";
-  html += ".title{font-size:26px;font-weight:bold;}";
-  html += ".status{font-size:22px;margin-top:10px;font-weight:bold;}";
-  html += ".green{color:#28a745;}";
-  html += ".red{color:#dc3545;}";
-  html += "button{width:160px;height:55px;border:none;";
-  html += "border-radius:10px;font-size:20px;margin:8px;cursor:pointer;}";
-  html += ".on{background:#28a745;color:white;}";
-  html += ".off{background:#dc3545;color:white;}";
-  html += "button:hover{opacity:0.85;}";
-  html += "form{display:inline-block;}";
-  html += "</style>";
-
-  html += "</head><body>";
-
-  html += "<div class='container'>";
-
-  html += "<h1>🏠 IoT Home</h1>";
-
-  // Cảm biến mưa
-  html += "<div class='card'>";
-  html += "<div class='title'>🌧 Thời tiết hôm nay</div>";
-
-  if(digitalRead(rainSensor)==LOW)
-      html += "<div class='status red'>Đang có mưa</div>";
-  else
-      html += "<div class='status green'>Không có mưa</div>";
-
-  html += "</div>";
-
-  // Mái che
-  html += "<div class='card'>";
-  html += "<div class='title'>Sào phơi đồ</div>";
-
-  if(servoClosed)
-      html += "<div class='status red'>Đang đóng</div>";
-  else
-      html += "<div class='status green'>Đang mở</div>";
-
-  html += "</div>";
-
-  // Motor
-  html += "<div class='card'>";
-  html += "<div class='title'>⚙ Quạt</div>";
-
-  if(motorState)
-      html += "<div class='status green'>Đang quay</div>";
-  else
-      html += "<div class='status red'>Đang tắt</div>";
-
-  html += "<form action='/motor/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/motor/off'><button class='off'>TẮT</button></form>";
-
-  html += "</div>";
-
-  // LED
-  html += "<div class='card'>";
-  html += "<div class='title'>💡 Đèn</div>";
-
-  if(ledState)
-      html += "<div class='status green'>Đang bật</div>";
-  else
-      html += "<div class='status red'>Đang tắt</div>";
-
-  html += "<form action='/led/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/led/off'><button class='off'>TẮT</button></form>";
-
-  html += "</div>";
-
-  html += "</div>";
-
-  html += "</body></html>";
+  String html = R"=====(<!DOCTYPE html><html lang='vi'><head>
+<meta charset='UTF-8'>
+<meta name='viewport' content='width=device-width, initial-scale=1'>
+<title>IoT Smart Home</title>
+<style>
+:root{--bg:#0f172a;--card:rgba(255,255,255,.12);--text:#f8fafc;--muted:#cbd5e1;--primary:#38bdf8;--good:#22c55e;--bad:#ef4444;--warn:#f59e0b;}
+*{box-sizing:border-box}body{margin:0;font-family:Arial,Helvetica,sans-serif;color:var(--text);background:linear-gradient(135deg,#0f172a,#1e3a8a 55%,#0ea5e9);min-height:100vh;}
+.container{width:min(1120px,94%);margin:auto;padding:24px 0 38px}.hero{display:flex;align-items:center;justify-content:space-between;gap:18px;padding:24px;border:1px solid rgba(255,255,255,.18);background:rgba(15,23,42,.55);border-radius:28px;box-shadow:0 20px 60px rgba(2,6,23,.35);backdrop-filter:blur(16px)}
+h1{margin:0;font-size:clamp(28px,5vw,48px)}.subtitle{margin-top:8px;color:var(--muted);font-size:17px}.pill{padding:10px 16px;border-radius:999px;background:rgba(56,189,248,.18);border:1px solid rgba(125,211,252,.35);white-space:nowrap}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:18px;margin-top:18px}.card{background:var(--card);border:1px solid rgba(255,255,255,.16);border-radius:24px;padding:20px;box-shadow:0 14px 35px rgba(15,23,42,.24);backdrop-filter:blur(14px)}
+.title{color:var(--muted);font-size:15px;text-transform:uppercase;letter-spacing:.08em}.value{font-size:34px;font-weight:800;margin:12px 0 6px}.status{font-size:18px;font-weight:700}.green{color:var(--good)}.red{color:var(--bad)}.warn{color:var(--warn)}.controls{display:flex;flex-wrap:wrap;gap:10px;margin-top:14px}button{border:0;border-radius:16px;padding:14px 22px;color:white;font-weight:800;font-size:16px;cursor:pointer;box-shadow:0 10px 20px rgba(0,0,0,.22)}.on{background:linear-gradient(135deg,#16a34a,#22c55e)}.off{background:linear-gradient(135deg,#dc2626,#f97316)}button:hover{transform:translateY(-1px)}form{display:inline-block}.metric{height:8px;background:rgba(255,255,255,.18);border-radius:99px;overflow:hidden;margin-top:12px}.bar{height:100%;width:0;background:linear-gradient(90deg,#22c55e,#f59e0b,#ef4444);transition:width .4s}.wide{grid-column:1/-1}.footer{margin-top:18px;text-align:center;color:var(--muted);font-size:14px}
+</style></head><body><div class='container'>
+<section class='hero'><div><h1>🏠 IoT Smart Home</h1><div class='subtitle'>Bang dieu khien hien dai, cap nhat cam bien theo thoi gian thuc moi 2 giay.</div></div><div class='pill'>⏱ Uptime: <span id='uptime'>0</span>s</div></section>
+<section class='grid'>
+<div class='card'><div class='title'>🌦 Giam sat thoi tiet</div><div class='value' id='weather'>--</div><div class='status' id='rain'>Dang doc...</div></div>
+<div class='card'><div class='title'>🌡 Nhiet do moi truong</div><div class='value'><span id='temperature'>--</span>°C</div><div class='metric'><div class='bar' id='tempBar'></div></div></div>
+<div class='card'><div class='title'>💧 Do am khong khi</div><div class='value'><span id='humidity'>--</span>%</div><div class='metric'><div class='bar' id='humidityBar'></div></div></div>
+<div class='card'><div class='title'>🌫 Chat luong khong khi</div><div class='value'><span id='airQuality'>--</span></div><div class='status' id='airQualityLabel'>--</div><div class='metric'><div class='bar' id='airBar'></div></div></div>
+<div class='card'><div class='title'>🧺 Sao phoi thong minh</div><div class='value' id='servo'>--</div><div class='status'>Tu dong dong khi phat hien mua</div></div>
+<div class='card'><div class='title'>⚙ Quat thong gio</div><div class='value' id='motor'>--</div><div class='controls'><form action='/motor/on'><button class='on'>BAT</button></form><form action='/motor/off'><button class='off'>TAT</button></form></div></div>
+<div class='card'><div class='title'>💡 Den thong minh</div><div class='value' id='led'>--</div><div class='controls'><form action='/led/on'><button class='on'>BAT</button></form><form action='/led/off'><button class='off'>TAT</button></form></div></div>
+<div class='card wide'><div class='title'>📡 Trang thai he thong</div><div class='status'>Du lieu duoc lay tu endpoint <b>/api/status</b>. Co the tich hop them app/mobile dashboard tu API nay.</div></div>
+</section><div class='footer'>IoT Home Access Point: IoT Home</div></div>
+<script>
+const $=id=>document.getElementById(id);const pct=(v,max)=>Math.max(0,Math.min(100,(v/max)*100));
+async function refresh(){const r=await fetch('/api/status');const s=await r.json();
+$('weather').textContent=s.weather;$('rain').textContent=s.rain?'Dang co mua':'Khong co mua';$('rain').className='status '+(s.rain?'red':'green');
+$('temperature').textContent=s.temperature.toFixed(1);$('humidity').textContent=s.humidity.toFixed(1);$('airQuality').textContent=s.airQuality;$('airQualityLabel').textContent=s.airQualityLabel;$('airQualityLabel').className='status '+(s.airQuality>650?'red':s.airQuality>350?'warn':'green');
+$('servo').textContent=s.servoClosed?'Dang dong':'Dang mo';$('motor').textContent=s.motorState?'Dang quay':'Dang tat';$('led').textContent=s.ledState?'Dang bat':'Dang tat';$('uptime').textContent=s.uptime;
+$('tempBar').style.width=pct(s.temperature,50)+'%';$('humidityBar').style.width=s.humidity+'%';$('airBar').style.width=pct(s.airQuality,1023)+'%';}
+refresh();setInterval(refresh,2000);
+</script></body></html>)=====";
 
   server.send(200, "text/html", html);
 }
@@ -177,12 +199,14 @@ void setup()
   digitalWrite(relayPin, LOW);
   digitalWrite(ledPin, LOW);
 
+  dht.begin();
   myServo.attach(servoPin);
   myServo.write(OPEN_ANGLE);
 
   WiFi.softAP(ssid,password);
 
   server.on("/",handleRoot);
+  server.on("/api/status",handleStatus);
   server.on("/motor/on",motorOn);
   server.on("/motor/off",motorOff);
   server.on("/led/on",ledOn);
@@ -195,8 +219,9 @@ void setup()
 void loop()
 {
   server.handleClient();
+  readEnvironmentSensors();
 
-  //========== CẢM BIẾN MƯA ==========
+  //========== CAM BIEN MUA ==========
   bool rain = (digitalRead(rainSensor) == LOW);
 
   if(rain && !servoClosed)
