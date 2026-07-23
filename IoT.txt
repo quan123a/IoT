@@ -1,0 +1,227 @@
+#include <ESP8266WiFi.h>
+#include <ESP8266WebServer.h>
+#include <Servo.h>
+
+//================ WIFI ==================
+const char* ssid = "IoT Home";
+const char* password = "12345678";
+
+ESP8266WebServer server(80);
+
+//================ SERVO =================
+Servo myServo;
+const int servoPin = D6;
+
+//================ CAM BIEN MUA =========
+const int rainSensor = D5;
+
+//================ RELAY (MOTOR) ========
+const int relayPin = D1;
+bool motorState = false;
+
+//================ LED ===================
+const int ledPin = D2;
+bool ledState = false;
+
+//================ HONG NGOAI ============
+const int irSensor = D7;
+bool lastIRState = HIGH;
+
+//================ GOC SERVO =============
+const int OPEN_ANGLE = 180;
+const int CLOSE_ANGLE = 0;
+
+// trạng thái servo để tránh spam
+bool servoClosed = false;
+
+// debounce IR
+unsigned long lastIRTime = 0;
+
+//========================================
+
+void handleRoot()
+{
+  String html = "<!DOCTYPE html><html><head>";
+  html += "<meta charset='UTF-8'>";
+  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
+  html += "<title>IoT Home</title>";
+
+  html += "<style>";
+  html += "body{margin:0;font-family:Arial;background:#e8edf3;}";
+  html += ".container{width:95%;max-width:700px;margin:auto;padding:20px;}";
+  html += "h1{text-align:center;background:#1976D2;color:white;padding:18px;border-radius:12px;}";
+  html += ".card{background:white;border-radius:15px;padding:18px;margin-top:18px;";
+  html += "box-shadow:0 4px 10px rgba(0,0,0,0.15);}";
+  html += ".title{font-size:26px;font-weight:bold;}";
+  html += ".status{font-size:22px;margin-top:10px;font-weight:bold;}";
+  html += ".green{color:#28a745;}";
+  html += ".red{color:#dc3545;}";
+  html += "button{width:160px;height:55px;border:none;";
+  html += "border-radius:10px;font-size:20px;margin:8px;cursor:pointer;}";
+  html += ".on{background:#28a745;color:white;}";
+  html += ".off{background:#dc3545;color:white;}";
+  html += "button:hover{opacity:0.85;}";
+  html += "form{display:inline-block;}";
+  html += "</style>";
+
+  html += "</head><body>";
+
+  html += "<div class='container'>";
+
+  html += "<h1>🏠 IoT Home</h1>";
+
+  // Cảm biến mưa
+  html += "<div class='card'>";
+  html += "<div class='title'>🌧 Thời tiết hôm nay</div>";
+
+  if(digitalRead(rainSensor)==LOW)
+      html += "<div class='status red'>Đang có mưa</div>";
+  else
+      html += "<div class='status green'>Không có mưa</div>";
+
+  html += "</div>";
+
+  // Mái che
+  html += "<div class='card'>";
+  html += "<div class='title'>Sào phơi đồ</div>";
+
+  if(servoClosed)
+      html += "<div class='status red'>Đang đóng</div>";
+  else
+      html += "<div class='status green'>Đang mở</div>";
+
+  html += "</div>";
+
+  // Motor
+  html += "<div class='card'>";
+  html += "<div class='title'>⚙ Quạt</div>";
+
+  if(motorState)
+      html += "<div class='status green'>Đang quay</div>";
+  else
+      html += "<div class='status red'>Đang tắt</div>";
+
+  html += "<form action='/motor/on'><button class='on'>BẬT</button></form>";
+  html += "<form action='/motor/off'><button class='off'>TẮT</button></form>";
+
+  html += "</div>";
+
+  // LED
+  html += "<div class='card'>";
+  html += "<div class='title'>💡 Đèn</div>";
+
+  if(ledState)
+      html += "<div class='status green'>Đang bật</div>";
+  else
+      html += "<div class='status red'>Đang tắt</div>";
+
+  html += "<form action='/led/on'><button class='on'>BẬT</button></form>";
+  html += "<form action='/led/off'><button class='off'>TẮT</button></form>";
+
+  html += "</div>";
+
+  html += "</div>";
+
+  html += "</body></html>";
+
+  server.send(200, "text/html", html);
+}
+//================ MOTOR =================
+void motorOn()
+{
+    digitalWrite(relayPin, HIGH);
+    motorState = true;
+
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+void motorOff()
+{
+    digitalWrite(relayPin, LOW);
+    motorState = false;
+
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+//================ LED ===================
+void ledOn()
+{
+    digitalWrite(ledPin, HIGH);
+    ledState = true;
+
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+void ledOff()
+{
+    digitalWrite(ledPin, LOW);
+    ledState = false;
+
+    server.sendHeader("Location", "/");
+    server.send(303);
+}
+
+//================ SETUP =================
+void setup()
+{
+  Serial.begin(115200);
+
+  pinMode(rainSensor, INPUT);
+  pinMode(relayPin, OUTPUT);
+  pinMode(ledPin, OUTPUT);
+  pinMode(irSensor, INPUT);
+
+  digitalWrite(relayPin, LOW);
+  digitalWrite(ledPin, LOW);
+
+  myServo.attach(servoPin);
+  myServo.write(OPEN_ANGLE);
+
+  WiFi.softAP(ssid,password);
+
+  server.on("/",handleRoot);
+  server.on("/motor/on",motorOn);
+  server.on("/motor/off",motorOff);
+  server.on("/led/on",ledOn);
+  server.on("/led/off",ledOff);
+
+  server.begin();
+}
+
+//================ LOOP ==================
+void loop()
+{
+  server.handleClient();
+
+  //========== CẢM BIẾN MƯA ==========
+  bool rain = (digitalRead(rainSensor) == LOW);
+
+  if(rain && !servoClosed)
+  {
+      myServo.write(CLOSE_ANGLE);
+      servoClosed = true;
+  }
+  else if(!rain && servoClosed)
+  {
+      myServo.write(OPEN_ANGLE);
+      servoClosed = false;
+  }
+
+
+  bool irState = digitalRead(irSensor);
+
+  if(lastIRState == HIGH && irState == LOW)
+  {
+      if(millis() - lastIRTime > 300)
+      {
+          ledState = !ledState;
+          digitalWrite(ledPin, ledState);
+          lastIRTime = millis();
+      }
+  }
+
+  lastIRState = irState;
+}
