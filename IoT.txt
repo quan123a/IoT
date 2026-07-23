@@ -41,36 +41,39 @@ unsigned long lastIRTime = 0;
 
 void handleRoot()
 {
-  String html = "<!DOCTYPE html><html><head>";
+  String html = "<!DOCTYPE html><html lang='vi'><head>";
   html += "<meta charset='UTF-8'>";
   html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-  html += "<title>IoT Home</title>";
+  html += "<title>Nhà thông minh</title>";
 
   html += "<style>";
-  html += "body{margin:0;font-family:Arial;background:#e8edf3;}";
+  html += "body{margin:0;font-family:Arial;background:#e8edf3;color:#1f2937;}";
   html += ".container{width:95%;max-width:700px;margin:auto;padding:20px;}";
-  html += "h1{text-align:center;background:#1976D2;color:white;padding:18px;border-radius:12px;}";
+  html += "h1{text-align:center;background:#1976D2;color:white;padding:18px;border-radius:12px;margin-bottom:12px;}";
+  html += ".clock{text-align:center;background:#fff;color:#1976D2;font-size:24px;font-weight:bold;";
+  html += "padding:14px;border-radius:12px;box-shadow:0 4px 10px rgba(0,0,0,0.12);}";
   html += ".card{background:white;border-radius:15px;padding:18px;margin-top:18px;";
   html += "box-shadow:0 4px 10px rgba(0,0,0,0.15);}";
   html += ".title{font-size:26px;font-weight:bold;}";
   html += ".status{font-size:22px;margin-top:10px;font-weight:bold;}";
   html += ".green{color:#28a745;}";
   html += ".red{color:#dc3545;}";
+  html += ".actions{margin-top:10px;}";
   html += "button{width:160px;height:55px;border:none;";
   html += "border-radius:10px;font-size:20px;margin:8px;cursor:pointer;}";
   html += ".on{background:#28a745;color:white;}";
   html += ".off{background:#dc3545;color:white;}";
   html += "button:hover{opacity:0.85;}";
-  html += "form{display:inline-block;}";
+  html += "button:disabled{opacity:0.6;cursor:not-allowed;}";
   html += "</style>";
 
   html += "</head><body>";
 
   html += "<div class='container'>";
 
-  html += "<h1>🏠 IoT Home</h1>";
+  html += "<h1>🏠 Nhà thông minh</h1>";
+  html += "<div id='clock' class='clock'>--:--:--</div>";
 
-  // Cảm biến mưa
   html += "<div class='card'>";
   html += "<div class='title'>🌧 Thời tiết hôm nay</div>";
 
@@ -81,7 +84,6 @@ void handleRoot()
 
   html += "</div>";
 
-  // Mái che
   html += "<div class='card'>";
   html += "<div class='title'>Sào phơi đồ</div>";
 
@@ -92,39 +94,54 @@ void handleRoot()
 
   html += "</div>";
 
-  // Motor
   html += "<div class='card'>";
   html += "<div class='title'>⚙ Quạt</div>";
 
   if(motorState)
-      html += "<div class='status green'>Đang quay</div>";
+      html += "<div id='motorStatus' class='status green'>Đang bật</div>";
   else
-      html += "<div class='status red'>Đang tắt</div>";
+      html += "<div id='motorStatus' class='status red'>Đang tắt</div>";
 
-  html += "<form action='/motor/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/motor/off'><button class='off'>TẮT</button></form>";
+  html += "<div class='actions'>";
+  html += "<button id='motorOn' class='on' onclick=\"setDevice('motor','on')\">BẬT</button>";
+  html += "<button id='motorOff' class='off' onclick=\"setDevice('motor','off')\">TẮT</button>";
+  html += "</div>";
 
   html += "</div>";
 
-  // LED
   html += "<div class='card'>";
   html += "<div class='title'>💡 Đèn</div>";
 
   if(ledState)
-      html += "<div class='status green'>Đang bật</div>";
+      html += "<div id='ledStatus' class='status green'>Đang bật</div>";
   else
-      html += "<div class='status red'>Đang tắt</div>";
+      html += "<div id='ledStatus' class='status red'>Đang tắt</div>";
 
-  html += "<form action='/led/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/led/off'><button class='off'>TẮT</button></form>";
-
+  html += "<div class='actions'>";
+  html += "<button id='ledOn' class='on' onclick=\"setDevice('led','on')\">BẬT</button>";
+  html += "<button id='ledOff' class='off' onclick=\"setDevice('led','off')\">TẮT</button>";
   html += "</div>";
 
   html += "</div>";
+
+  html += "</div>";
+
+  html += "<script>";
+  html += "function updateClock(){var now=new Date();document.getElementById('clock').textContent=now.toLocaleTimeString('vi-VN',{hour12:false});}";
+  html += "function updateStatus(device,state){var status=document.getElementById(device+'Status');if(!status)return;status.textContent=state==='on'?'Đang bật':'Đang tắt';status.className='status '+(state==='on'?'green':'red');}";
+  html += "function setButtons(device,disabled){document.getElementById(device+'On').disabled=disabled;document.getElementById(device+'Off').disabled=disabled;}";
+  html += "function setDevice(device,state){setButtons(device,true);fetch('/'+device+'/'+state).then(function(response){return response.text();}).then(function(text){updateStatus(device,text);setButtons(device,false);}).catch(function(){alert('Không thể điều khiển thiết bị.');setButtons(device,false);});}";
+  html += "updateClock();setInterval(updateClock,1000);";
+  html += "</script>";
 
   html += "</body></html>";
 
   server.send(200, "text/html", html);
+}
+
+void sendDeviceState(bool state)
+{
+    server.send(200, "text/plain", state ? "on" : "off");
 }
 //================ MOTOR =================
 void motorOn()
@@ -132,8 +149,7 @@ void motorOn()
     digitalWrite(relayPin, HIGH);
     motorState = true;
 
-    server.sendHeader("Location", "/");
-    server.send(303);
+    sendDeviceState(motorState);
 }
 
 void motorOff()
@@ -141,8 +157,7 @@ void motorOff()
     digitalWrite(relayPin, LOW);
     motorState = false;
 
-    server.sendHeader("Location", "/");
-    server.send(303);
+    sendDeviceState(motorState);
 }
 
 //================ LED ===================
@@ -151,8 +166,7 @@ void ledOn()
     digitalWrite(ledPin, HIGH);
     ledState = true;
 
-    server.sendHeader("Location", "/");
-    server.send(303);
+    sendDeviceState(ledState);
 }
 
 void ledOff()
@@ -160,8 +174,7 @@ void ledOff()
     digitalWrite(ledPin, LOW);
     ledState = false;
 
-    server.sendHeader("Location", "/");
-    server.send(303);
+    sendDeviceState(ledState);
 }
 
 //================ SETUP =================
