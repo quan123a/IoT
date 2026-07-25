@@ -1,6 +1,7 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <Servo.h>
+#include <DHT.h>
 
 //================ WIFI ==================
 const char* ssid = "IoT Home";
@@ -27,6 +28,14 @@ bool ledState = false;
 const int irSensor = D7;
 bool lastIRState = HIGH;
 
+//================ DHT ===================
+const int dhtPin = D4;
+#define DHTTYPE DHT11
+DHT dht(dhtPin, DHTTYPE);
+float temperature = NAN;
+float humidity = NAN;
+unsigned long lastDHTTime = 0;
+
 //================ GOC SERVO =============
 const int OPEN_ANGLE = 180;
 const int CLOSE_ANGLE = 0;
@@ -38,6 +47,47 @@ bool servoClosed = false;
 unsigned long lastIRTime = 0;
 
 //========================================
+
+void updateDHT()
+{
+  if(millis() - lastDHTTime < 2000)
+      return;
+
+  lastDHTTime = millis();
+
+  float newHumidity = dht.readHumidity();
+  float newTemperature = dht.readTemperature();
+
+  if(!isnan(newHumidity))
+      humidity = newHumidity;
+
+  if(!isnan(newTemperature))
+      temperature = newTemperature;
+}
+
+String formatFloat(float value)
+{
+  if(isnan(value))
+      return String("--");
+
+  return String(value, 1);
+}
+
+void handleData()
+{
+  updateDHT();
+
+  String json = "{";
+  json += "\"temperature\":\"" + formatFloat(temperature) + "\",";
+  json += "\"humidity\":\"" + formatFloat(humidity) + "\",";
+  json += "\"rain\":" + String(digitalRead(rainSensor)==LOW ? 1 : 0) + ",";
+  json += "\"servoClosed\":" + String(servoClosed ? 1 : 0) + ",";
+  json += "\"motor\":" + String(motorState ? 1 : 0) + ",";
+  json += "\"led\":" + String(ledState ? 1 : 0);
+  json += "}";
+
+  server.send(200, "application/json", json);
+}
 
 void handleRoot()
 {
@@ -78,10 +128,18 @@ void handleRoot()
   html += "<div class='title'>🌧 Mưa</div>";
 
   if(digitalRead(rainSensor)==LOW)
-      html += "<div class='status red'>Đang có mưa</div>";
+      html += "<div id='rainStatus' class='status red'>Đang có mưa</div>";
   else
-      html += "<div class='status green'>Không có mưa</div>";
+      html += "<div id='rainStatus' class='status green'>Không có mưa</div>";
 
+  html += "</div>";
+
+  // Nhiệt độ và độ ẩm
+  updateDHT();
+  html += "<div class='card'>";
+  html += "<div class='title'>🌡 Môi trường</div>";
+  html += "<div class='status'>Nhiệt độ: <span id='temperature'>" + formatFloat(temperature) + "</span> °C</div>";
+  html += "<div class='status'>Độ ẩm: <span id='humidity'>" + formatFloat(humidity) + "</span> %</div>";
   html += "</div>";
 
   // Mái che
@@ -89,9 +147,9 @@ void handleRoot()
   html += "<div class='title'>Sào phơi</div>";
 
   if(servoClosed)
-      html += "<div class='status red'>Đang đóng</div>";
+      html += "<div id='servoStatus' class='status red'>Đang đóng</div>";
   else
-      html += "<div class='status green'>Đang mở</div>";
+      html += "<div id='servoStatus' class='status green'>Đang mở</div>";
 
   html += "</div>";
 
@@ -100,9 +158,9 @@ void handleRoot()
   html += "<div class='title'>⚙ Quạt</div>";
 
   if(motorState)
-      html += "<div class='status green'>Đang quay</div>";
+      html += "<div id='motorStatus' class='status green'>Đang quay</div>";
   else
-      html += "<div class='status red'>Đang tắt</div>";
+      html += "<div id='motorStatus' class='status red'>Đang tắt</div>";
 
   html += "<form action='/motor/on'><button class='on'>BẬT</button></form>";
   html += "<form action='/motor/off'><button class='off'>TẮT</button></form>";
@@ -114,9 +172,9 @@ void handleRoot()
   html += "<div class='title'>💡 Đèn</div>";
 
   if(ledState)
-      html += "<div class='status green'>Đang bật</div>";
+      html += "<div id='ledStatus' class='status green'>Đang bật</div>";
   else
-      html += "<div class='status red'>Đang tắt</div>";
+      html += "<div id='ledStatus' class='status red'>Đang tắt</div>";
 
   html += "<form action='/led/on'><button class='on'>BẬT</button></form>";
   html += "<form action='/led/off'><button class='off'>TẮT</button></form>";
@@ -132,7 +190,21 @@ void handleRoot()
   html += "var text=days[now.getDay()]+' - '+now.toLocaleTimeString('vi-VN')+' '+now.toLocaleDateString('vi-VN');";
   html += "document.getElementById('clock').innerHTML=text;";
   html += "}";
+  html += "function datTrangThai(id,text,cls){";
+  html += "var el=document.getElementById(id);if(!el)return;el.innerHTML=text;el.className='status '+cls;";
+  html += "}";
+  html += "function capNhatDuLieu(){";
+  html += "fetch('/data',{cache:'no-store'}).then(function(res){return res.json();}).then(function(data){";
+  html += "document.getElementById('temperature').innerHTML=data.temperature;";
+  html += "document.getElementById('humidity').innerHTML=data.humidity;";
+  html += "datTrangThai('rainStatus',data.rain?'Đang có mưa':'Không có mưa',data.rain?'red':'green');";
+  html += "datTrangThai('servoStatus',data.servoClosed?'Đang đóng':'Đang mở',data.servoClosed?'red':'green');";
+  html += "datTrangThai('motorStatus',data.motor?'Đang quay':'Đang tắt',data.motor?'green':'red');";
+  html += "datTrangThai('ledStatus',data.led?'Đang bật':'Đang tắt',data.led?'green':'red');";
+  html += "});";
+  html += "}";
   html += "capNhatDongHo();setInterval(capNhatDongHo,1000);";
+  html += "capNhatDuLieu();setInterval(capNhatDuLieu,2000);";
   html += "</script>";
 
   html += "</body></html>";
@@ -186,6 +258,7 @@ void setup()
   pinMode(relayPin, OUTPUT);
   pinMode(ledPin, OUTPUT);
   pinMode(irSensor, INPUT);
+  dht.begin();
 
   digitalWrite(relayPin, LOW);
   digitalWrite(ledPin, LOW);
@@ -196,6 +269,7 @@ void setup()
   WiFi.softAP(ssid,password);
 
   server.on("/",handleRoot);
+  server.on("/data",handleData);
   server.on("/motor/on",motorOn);
   server.on("/motor/off",motorOff);
   server.on("/led/on",ledOn);
