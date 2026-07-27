@@ -36,6 +36,12 @@ float temperature = NAN;
 float humidity = NAN;
 unsigned long lastDHTTime = 0;
 
+//================ MQ135 + BUZZER ========
+const int mq135Pin = A0;
+const int buzzerPin = D0;
+int airQuality = 0;
+bool buzzerState = false;
+
 //================ GOC SERVO =============
 const int OPEN_ANGLE = 180;
 const int CLOSE_ANGLE = 0;
@@ -73,13 +79,65 @@ String formatFloat(float value)
   return String(value, 1);
 }
 
+void updateAirQuality()
+{
+  int rawValue = analogRead(mq135Pin);
+  airQuality = map(rawValue, 0, 1023, 0, 500);
+  airQuality = constrain(airQuality, 0, 500);
+
+  if(airQuality >= 202)
+      buzzerState = true;
+  else if(airQuality <= 150)
+      buzzerState = false;
+
+  digitalWrite(buzzerPin, buzzerState ? HIGH : LOW);
+}
+
+String airQualityText()
+{
+  if(airQuality <= 50)
+      return String("Tốt");
+  if(airQuality <= 100)
+      return String("Trung bình");
+  if(airQuality <= 150)
+      return String("Kém");
+  if(airQuality <= 201)
+      return String("Xấu");
+  if(airQuality <= 300)
+      return String("Rất xấu");
+
+  return String("Nguy hại");
+}
+
+String airQualityClass()
+{
+  if(airQuality <= 50)
+      return String("good");
+  if(airQuality <= 100)
+      return String("moderate");
+  if(airQuality <= 150)
+      return String("poor");
+  if(airQuality <= 201)
+      return String("bad");
+  if(airQuality <= 300)
+      return String("verybad");
+
+  return String("hazard");
+}
+
 void handleData()
 {
   updateDHT();
+  updateAirQuality();
 
   String json = "{";
   json += "\"temperature\":\"" + formatFloat(temperature) + "\",";
   json += "\"humidity\":\"" + formatFloat(humidity) + "\",";
+  json += "\"airQuality\":" + String(airQuality) + ",";
+  json += "\"airStatus\":\"" + airQualityText() + "\",";
+  json += "\"airClass\":\"" + airQualityClass() + "\",";
+  json += "\"airWarning\":" + String(airQuality >= 101 ? 1 : 0) + ",";
+  json += "\"buzzer\":" + String(buzzerState ? 1 : 0) + ",";
   json += "\"rain\":" + String(digitalRead(rainSensor)==LOW ? 1 : 0) + ",";
   json += "\"servoClosed\":" + String(servoClosed ? 1 : 0) + ",";
   json += "\"motor\":" + String(motorState ? 1 : 0) + ",";
@@ -93,6 +151,7 @@ void handleData()
 void handleRoot()
 {
   updateDHT();
+  updateAirQuality();
 
   String html = "<!DOCTYPE html><html><head>";
   html += "<meta charset='UTF-8'>";
@@ -115,7 +174,12 @@ void handleRoot()
   html += ".value{font-size:38px;font-weight:800;line-height:1.15;}";
   html += ".sub{font-size:20px;font-weight:700;margin-top:10px;}";
   html += ".good{color:#29d56f;}";
+  html += ".moderate{color:#ffd43b;}";
+  html += ".poor{color:#ff9f1c;}";
   html += ".bad{color:#ff5b45;}";
+  html += ".verybad{color:#b56cff;}";
+  html += ".hazard{color:#9a5b2f;}";
+  html += ".alert{margin-top:12px;padding:10px 12px;border-radius:14px;background:rgba(255,91,69,.18);font-size:17px;font-weight:800;display:none;}";
   html += ".bar{height:10px;border-radius:99px;background:rgba(210,220,240,.22);margin-top:18px;overflow:hidden;}";
   html += ".fill{height:100%;width:0%;border-radius:99px;background:rgba(210,220,240,.34);transition:width .4s;}";
   html += ".actions{display:flex;gap:12px;margin-top:20px;}";
@@ -165,9 +229,10 @@ void handleRoot()
 
   html += "<div class='card'>";
   html += "<div class='label'>🌫 Chất lượng không khí</div>";
-  html += "<div class='value'>2</div>";
-  html += "<div class='sub good'>Tốt</div>";
-  html += "<div class='bar'><div class='fill' style='width:2%;'></div></div>";
+  html += "<div id='airQuality' class='value'>" + String(airQuality) + "</div>";
+  html += "<div id='airStatus' class='sub " + airQualityClass() + "'>" + airQualityText() + "</div>";
+  html += "<div id='airWarning' class='alert'>Cảnh báo ô nhiễm</div>";
+  html += "<div class='bar'><div id='airQualityBar' class='fill'></div></div>";
   html += "</div>";
 
   html += "<div class='card'>";
@@ -210,13 +275,16 @@ void handleRoot()
   html += "fetch('/data',{cache:'no-store'}).then(function(res){return res.json();}).then(function(data){";
   html += "document.getElementById('temperature').innerHTML=data.temperature;";
   html += "document.getElementById('humidity').innerHTML=data.humidity;";
+  html += "document.getElementById('airQuality').innerHTML=data.airQuality;";
+  html += "var air=document.getElementById('airStatus');air.innerHTML=data.airStatus;air.className='sub '+data.airClass;";
+  html += "document.getElementById('airWarning').style.display=data.airWarning?'block':'none';";
   html += "document.getElementById('weatherValue').innerHTML=data.rain?'Đang mưa':'Trời đẹp';";
   html += "var rain=document.getElementById('rainStatus');rain.innerHTML=data.rain?'Đang có mưa':'Không có mưa';rain.className='sub '+(data.rain?'bad':'good');";
   html += "document.getElementById('servoStatus').innerHTML=data.servoClosed?'Đang đóng':'Đang mở';";
   html += "document.getElementById('motorStatus').innerHTML=data.motor?'Đang bật':'Đang tắt';";
   html += "document.getElementById('ledStatus').innerHTML=data.led?'Đang bật':'Đang tắt';";
   html += "document.getElementById('uptime').innerHTML=gioHoatDong(data.uptime);";
-  html += "datDoRong('temperatureBar',data.temperature,50);datDoRong('humidityBar',data.humidity,100);";
+  html += "datDoRong('temperatureBar',data.temperature,50);datDoRong('humidityBar',data.humidity,100);datDoRong('airQualityBar',data.airQuality,500);";
   html += "});";
   html += "}";
   html += "function dieuKhien(url){fetch(url,{cache:'no-store'}).then(function(){setTimeout(capNhatDuLieu,200);});}";
@@ -275,10 +343,12 @@ void setup()
   pinMode(relayPin, OUTPUT);
   pinMode(ledPin, OUTPUT);
   pinMode(irSensor, INPUT);
+  pinMode(buzzerPin, OUTPUT);
   dht.begin();
 
   digitalWrite(relayPin, LOW);
   digitalWrite(ledPin, LOW);
+  digitalWrite(buzzerPin, LOW);
 
   myServo.attach(servoPin);
   myServo.write(OPEN_ANGLE);
@@ -299,6 +369,7 @@ void setup()
 void loop()
 {
   server.handleClient();
+  updateAirQuality();
 
   //========== CẢM BIẾN MƯA ==========
   bool rain = (digitalRead(rainSensor) == LOW);
