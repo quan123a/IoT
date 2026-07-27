@@ -1,6 +1,7 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <Servo.h>
+#include <DHT.h>
 
 //================ WIFI ==================
 const char* ssid = "IoT Home";
@@ -27,6 +28,20 @@ bool ledState = false;
 const int irSensor = D7;
 bool lastIRState = HIGH;
 
+//================ DHT ===================
+const int dhtPin = D4;
+#define DHTTYPE DHT11
+DHT dht(dhtPin, DHTTYPE);
+float temperature = NAN;
+float humidity = NAN;
+unsigned long lastDHTTime = 0;
+
+//================ MQ135 + BUZZER ========
+const int mq135Pin = A0;
+const int buzzerPin = D0;
+int airQuality = 0;
+bool buzzerState = false;
+
 //================ GOC SERVO =============
 const int OPEN_ANGLE = 180;
 const int CLOSE_ANGLE = 0;
@@ -39,88 +54,243 @@ unsigned long lastIRTime = 0;
 
 //========================================
 
+void updateDHT()
+{
+  if(millis() - lastDHTTime < 2000)
+      return;
+
+  lastDHTTime = millis();
+
+  float newHumidity = dht.readHumidity();
+  float newTemperature = dht.readTemperature();
+
+  if(!isnan(newHumidity))
+      humidity = newHumidity;
+
+  if(!isnan(newTemperature))
+      temperature = newTemperature;
+}
+
+String formatFloat(float value)
+{
+  if(isnan(value))
+      return String("0.0");
+
+  return String(value, 1);
+}
+
+void updateAirQuality()
+{
+  int rawValue = analogRead(mq135Pin);
+  airQuality = map(rawValue, 0, 1023, 0, 500);
+  airQuality = constrain(airQuality, 0, 500);
+
+  if(airQuality >= 202)
+      buzzerState = true;
+  else if(airQuality <= 150)
+      buzzerState = false;
+
+  digitalWrite(buzzerPin, buzzerState ? HIGH : LOW);
+}
+
+String airQualityText()
+{
+  if(airQuality <= 50)
+      return String("Tốt");
+  if(airQuality <= 100)
+      return String("Trung bình");
+  if(airQuality <= 150)
+      return String("Kém");
+  if(airQuality <= 201)
+      return String("Xấu");
+  if(airQuality <= 300)
+      return String("Rất xấu");
+
+  return String("Nguy hại");
+}
+
+String airQualityClass()
+{
+  if(airQuality <= 50)
+      return String("good");
+  if(airQuality <= 100)
+      return String("moderate");
+  if(airQuality <= 150)
+      return String("poor");
+  if(airQuality <= 201)
+      return String("bad");
+  if(airQuality <= 300)
+      return String("verybad");
+
+  return String("hazard");
+}
+
+void handleData()
+{
+  updateDHT();
+  updateAirQuality();
+
+  String json = "{";
+  json += "\"temperature\":\"" + formatFloat(temperature) + "\",";
+  json += "\"humidity\":\"" + formatFloat(humidity) + "\",";
+  json += "\"airQuality\":" + String(airQuality) + ",";
+  json += "\"airStatus\":\"" + airQualityText() + "\",";
+  json += "\"airClass\":\"" + airQualityClass() + "\",";
+  json += "\"airWarning\":" + String(airQuality >= 101 ? 1 : 0) + ",";
+  json += "\"buzzer\":" + String(buzzerState ? 1 : 0) + ",";
+  json += "\"rain\":" + String(digitalRead(rainSensor)==LOW ? 1 : 0) + ",";
+  json += "\"servoClosed\":" + String(servoClosed ? 1 : 0) + ",";
+  json += "\"motor\":" + String(motorState ? 1 : 0) + ",";
+  json += "\"led\":" + String(ledState ? 1 : 0) + ",";
+  json += "\"uptime\":" + String(millis() / 1000);
+  json += "}";
+
+  server.send(200, "application/json", json);
+}
+
 void handleRoot()
 {
+  updateDHT();
+  updateAirQuality();
+
   String html = "<!DOCTYPE html><html><head>";
   html += "<meta charset='UTF-8'>";
   html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-  html += "<title>IoT Home</title>";
+  html += "<title>Nhà thông minh IoT</title>";
 
   html += "<style>";
-  html += "body{margin:0;font-family:Arial;background:#e8edf3;}";
-  html += ".container{width:95%;max-width:700px;margin:auto;padding:20px;}";
-  html += "h1{text-align:center;background:#1976D2;color:white;padding:18px;border-radius:12px;}";
-  html += ".card{background:white;border-radius:15px;padding:18px;margin-top:18px;";
-  html += "box-shadow:0 4px 10px rgba(0,0,0,0.15);}";
-  html += ".title{font-size:26px;font-weight:bold;}";
-  html += ".status{font-size:22px;margin-top:10px;font-weight:bold;}";
-  html += ".green{color:#28a745;}";
-  html += ".red{color:#dc3545;}";
-  html += "button{width:160px;height:55px;border:none;";
-  html += "border-radius:10px;font-size:20px;margin:8px;cursor:pointer;}";
-  html += ".on{background:#28a745;color:white;}";
-  html += ".off{background:#dc3545;color:white;}";
-  html += "button:hover{opacity:0.85;}";
-  html += "form{display:inline-block;}";
+  html += "*{box-sizing:border-box;}";
+  html += "body{margin:0;min-height:100vh;font-family:Arial,Helvetica,sans-serif;color:#fff;background:radial-gradient(circle at top right,#1f6bbb 0,#153a88 35%,#111b43 100%);}";
+  html += ".container{width:94%;max-width:1120px;margin:auto;padding:22px 0 46px;}";
+  html += ".hero{display:flex;align-items:center;justify-content:space-between;gap:20px;background:rgba(10,18,40,.72);border:1px solid rgba(255,255,255,.13);border-radius:32px;padding:32px 28px;margin-bottom:22px;box-shadow:0 20px 45px rgba(0,0,0,.2);}";
+  html += ".brand{font-size:52px;font-weight:700;letter-spacing:.3px;display:flex;align-items:center;gap:18px;}";
+  html += ".timeBox{text-align:right;min-width:210px;}";
+  html += "#clockTime{font-size:44px;font-weight:800;line-height:1;}";
+  html += "#clockDate{font-size:18px;color:#cdd7ee;margin-top:10px;}";
+  html += ".uptime{display:inline-block;margin-top:14px;padding:10px 15px;border-radius:24px;background:rgba(66,133,196,.35);border:1px solid rgba(255,255,255,.16);color:#dfeaff;font-size:16px;}";
+  html += ".grid{display:grid;grid-template-columns:repeat(3,1fr);gap:22px;}";
+  html += ".card{min-height:158px;background:rgba(80,103,158,.68);border:1px solid rgba(255,255,255,.12);border-radius:24px;padding:24px;box-shadow:0 18px 40px rgba(0,0,0,.16);}";
+  html += ".label{text-transform:uppercase;letter-spacing:1.8px;color:#cbd4e8;font-size:17px;margin-bottom:20px;}";
+  html += ".value{font-size:38px;font-weight:800;line-height:1.15;}";
+  html += ".sub{font-size:20px;font-weight:700;margin-top:10px;}";
+  html += ".good{color:#29d56f;}";
+  html += ".moderate{color:#ffd43b;}";
+  html += ".poor{color:#ff9f1c;}";
+  html += ".bad{color:#ff5b45;}";
+  html += ".verybad{color:#b56cff;}";
+  html += ".hazard{color:#9a5b2f;}";
+  html += ".alert{margin-top:12px;padding:10px 12px;border-radius:14px;background:rgba(255,91,69,.18);font-size:17px;font-weight:800;display:none;}";
+  html += ".bar{height:10px;border-radius:99px;background:rgba(210,220,240,.22);margin-top:18px;overflow:hidden;}";
+  html += ".fill{height:100%;width:0%;border-radius:99px;background:rgba(210,220,240,.34);transition:width .4s;}";
+  html += ".actions{display:flex;gap:12px;margin-top:20px;}";
+  html += "button{border:0;border-radius:16px;padding:14px 26px;color:white;font-size:18px;font-weight:800;cursor:pointer;box-shadow:inset 0 -4px 0 rgba(0,0,0,.18);}";
+  html += ".on{background:linear-gradient(135deg,#16c855,#25d86e);}";
+  html += ".off{background:linear-gradient(135deg,#ff2f1c,#ff7728);}";
+  html += ".footer{text-align:center;margin-top:20px;color:#cbd4e8;font-size:16px;}";
+  html += "@media(max-width:850px){.hero{align-items:flex-start;flex-direction:column}.timeBox{text-align:left}.brand{font-size:36px}.grid{grid-template-columns:1fr}.card{min-height:140px}}";
   html += "</style>";
 
   html += "</head><body>";
-
   html += "<div class='container'>";
 
-  html += "<h1>🏠 IoT Home</h1>";
+  html += "<div class='hero'>";
+  html += "<div class='brand'>🏠 <span>Nhà thông minh IoT</span></div>";
+  html += "<div class='timeBox'>";
+  html += "<div id='clockTime'>00:00:00</div>";
+  html += "<div id='clockDate'>--</div>";
+  html += "<div class='uptime'>⏱ Hoạt động: <span id='uptime'>0 giây</span></div>";
+  html += "</div>";
+  html += "</div>";
 
-  // Cảm biến mưa
+  html += "<div class='grid'>";
+
   html += "<div class='card'>";
-  html += "<div class='title'>🌧 Thời tiết hôm nay</div>";
-
+  html += "<div class='label'>🌦 Thời tiết</div>";
+  html += "<div id='weatherValue' class='value'>";
+  html += digitalRead(rainSensor)==LOW ? "Đang mưa" : "Trời đẹp";
+  html += "</div>";
   if(digitalRead(rainSensor)==LOW)
-      html += "<div class='status red'>Đang có mưa</div>";
+      html += "<div id='rainStatus' class='sub bad'>Đang có mưa</div>";
   else
-      html += "<div class='status green'>Không có mưa</div>";
-
+      html += "<div id='rainStatus' class='sub good'>Không có mưa</div>";
   html += "</div>";
 
-  // Mái che
   html += "<div class='card'>";
-  html += "<div class='title'>Sào phơi đồ</div>";
-
-  if(servoClosed)
-      html += "<div class='status red'>Đang đóng</div>";
-  else
-      html += "<div class='status green'>Đang mở</div>";
-
+  html += "<div class='label'>🌡 Nhiệt độ</div>";
+  html += "<div class='value'><span id='temperature'>" + formatFloat(temperature) + "</span>°C</div>";
+  html += "<div class='bar'><div id='temperatureBar' class='fill'></div></div>";
   html += "</div>";
 
-  // Motor
   html += "<div class='card'>";
-  html += "<div class='title'>⚙ Quạt</div>";
-
-  if(motorState)
-      html += "<div class='status green'>Đang quay</div>";
-  else
-      html += "<div class='status red'>Đang tắt</div>";
-
-  html += "<form action='/motor/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/motor/off'><button class='off'>TẮT</button></form>";
-
+  html += "<div class='label'>💧 Độ ẩm</div>";
+  html += "<div class='value'><span id='humidity'>" + formatFloat(humidity) + "</span>%</div>";
+  html += "<div class='bar'><div id='humidityBar' class='fill'></div></div>";
   html += "</div>";
 
-  // LED
   html += "<div class='card'>";
-  html += "<div class='title'>💡 Đèn</div>";
+  html += "<div class='label'>🌫 Chất lượng không khí</div>";
+  html += "<div id='airQuality' class='value'>" + String(airQuality) + "</div>";
+  html += "<div id='airStatus' class='sub " + airQualityClass() + "'>" + airQualityText() + "</div>";
+  html += "<div id='airWarning' class='alert'>Cảnh báo ô nhiễm</div>";
+  html += "<div class='bar'><div id='airQualityBar' class='fill'></div></div>";
+  html += "</div>";
 
-  if(ledState)
-      html += "<div class='status green'>Đang bật</div>";
-  else
-      html += "<div class='status red'>Đang tắt</div>";
+  html += "<div class='card'>";
+  html += "<div class='label'>🧺 Sào phơi thông minh</div>";
+  html += "<div id='servoStatus' class='value'>";
+  html += servoClosed ? "Đang đóng" : "Đang mở";
+  html += "</div>";
+  html += "</div>";
 
-  html += "<form action='/led/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/led/off'><button class='off'>TẮT</button></form>";
+  html += "<div class='card'>";
+  html += "<div class='label'>⚙ Quạt thông gió</div>";
+  html += "<div id='motorStatus' class='value'>";
+  html += motorState ? "Đang bật" : "Đang tắt";
+  html += "</div>";
+  html += "<div class='actions'><button class='on' onclick=\"dieuKhien('/motor/on')\">BẬT</button><button class='off' onclick=\"dieuKhien('/motor/off')\">TẮT</button></div>";
+  html += "</div>";
 
+  html += "<div class='card'>";
+  html += "<div class='label'>💡 Đèn thông minh</div>";
+  html += "<div id='ledStatus' class='value'>";
+  html += ledState ? "Đang bật" : "Đang tắt";
+  html += "</div>";
+  html += "<div class='actions'><button class='on' onclick=\"dieuKhien('/led/on')\">BẬT</button><button class='off' onclick=\"dieuKhien('/led/off')\">TẮT</button></div>";
   html += "</div>";
 
   html += "</div>";
+  html += "<div class='footer'>Điểm truy cập WiFi: IoT Home</div>";
+  html += "</div>";
+
+  html += "<script>";
+  html += "function capNhatDongHo(){";
+  html += "var now=new Date();";
+  html += "var days=['Chủ Nhật','Thứ Hai','Thứ Ba','Thứ Tư','Thứ Năm','Thứ Sáu','Thứ Bảy'];";
+  html += "document.getElementById('clockTime').innerHTML=now.toLocaleTimeString('vi-VN');";
+  html += "document.getElementById('clockDate').innerHTML=days[now.getDay()]+', '+now.toLocaleDateString('vi-VN');";
+  html += "}";
+  html += "function gioHoatDong(sec){var s=Number(sec)||0;if(s<60)return s+' giây';var m=Math.floor(s/60);if(m<60)return m+' phút';var h=Math.floor(m/60);return h+' giờ '+(m%60)+' phút';}";
+  html += "function datDoRong(id,value,max){var el=document.getElementById(id);if(!el)return;var num=parseFloat(value);if(isNaN(num))num=0;el.style.width=Math.max(0,Math.min(100,(num/max)*100))+'%';}";
+  html += "function capNhatDuLieu(){";
+  html += "fetch('/data',{cache:'no-store'}).then(function(res){return res.json();}).then(function(data){";
+  html += "document.getElementById('temperature').innerHTML=data.temperature;";
+  html += "document.getElementById('humidity').innerHTML=data.humidity;";
+  html += "document.getElementById('airQuality').innerHTML=data.airQuality;";
+  html += "var air=document.getElementById('airStatus');air.innerHTML=data.airStatus;air.className='sub '+data.airClass;";
+  html += "document.getElementById('airWarning').style.display=data.airWarning?'block':'none';";
+  html += "document.getElementById('weatherValue').innerHTML=data.rain?'Đang mưa':'Trời đẹp';";
+  html += "var rain=document.getElementById('rainStatus');rain.innerHTML=data.rain?'Đang có mưa':'Không có mưa';rain.className='sub '+(data.rain?'bad':'good');";
+  html += "document.getElementById('servoStatus').innerHTML=data.servoClosed?'Đang đóng':'Đang mở';";
+  html += "document.getElementById('motorStatus').innerHTML=data.motor?'Đang bật':'Đang tắt';";
+  html += "document.getElementById('ledStatus').innerHTML=data.led?'Đang bật':'Đang tắt';";
+  html += "document.getElementById('uptime').innerHTML=gioHoatDong(data.uptime);";
+  html += "datDoRong('temperatureBar',data.temperature,50);datDoRong('humidityBar',data.humidity,100);datDoRong('airQualityBar',data.airQuality,500);";
+  html += "});";
+  html += "}";
+  html += "function dieuKhien(url){fetch(url,{cache:'no-store'}).then(function(){setTimeout(capNhatDuLieu,200);});}";
+  html += "capNhatDongHo();setInterval(capNhatDongHo,1000);";
+  html += "capNhatDuLieu();setInterval(capNhatDuLieu,2000);";
+  html += "</script>";
 
   html += "</body></html>";
 
@@ -173,9 +343,12 @@ void setup()
   pinMode(relayPin, OUTPUT);
   pinMode(ledPin, OUTPUT);
   pinMode(irSensor, INPUT);
+  pinMode(buzzerPin, OUTPUT);
+  dht.begin();
 
   digitalWrite(relayPin, LOW);
   digitalWrite(ledPin, LOW);
+  digitalWrite(buzzerPin, LOW);
 
   myServo.attach(servoPin);
   myServo.write(OPEN_ANGLE);
@@ -183,6 +356,7 @@ void setup()
   WiFi.softAP(ssid,password);
 
   server.on("/",handleRoot);
+  server.on("/data",handleData);
   server.on("/motor/on",motorOn);
   server.on("/motor/off",motorOff);
   server.on("/led/on",ledOn);
@@ -195,6 +369,7 @@ void setup()
 void loop()
 {
   server.handleClient();
+  updateAirQuality();
 
   //========== CẢM BIẾN MƯA ==========
   bool rain = (digitalRead(rainSensor) == LOW);
