@@ -1,227 +1,176 @@
 #include <ESP8266WiFi.h>
 #include <ESP8266WebServer.h>
 #include <Servo.h>
+#include <DHT.h>
 
-//================ WIFI ==================
-const char* ssid = "IoT Home";
-const char* password = "12345678";
-
+// Wi-Fi access point: connect to this network, then open http://192.168.4.1.
+const char *ssid = "IoT home";
+const char *password = "12345678";
 ESP8266WebServer server(80);
 
-//================ SERVO =================
-Servo myServo;
-const int servoPin = D6;
+// Pin map (NodeMCU labels). MQ135 must be connected to A0 (0--1 V maximum).
+const uint8_t RELAY_PIN = D1;
+const uint8_t LED_PIN = D2;
+const uint8_t DHT_PIN = D4;
+const uint8_t RAIN_PIN = D5;
+const uint8_t SERVO_PIN = D6;
+const uint8_t IR_PIN = D7;
+const uint8_t BUZZER_PIN = D0;
+const uint8_t MQ135_PIN = A0;
 
-//================ CAM BIEN MUA =========
-const int rainSensor = D5;
+const uint8_t DHT_TYPE = DHT11;
+const int SERVO_OPEN_ANGLE = 180;
+const int SERVO_CLOSED_ANGLE = 0;
+const unsigned long IR_DEBOUNCE_MS = 300;
+const unsigned long RAIN_LOCKOUT_MS = 3000;
+const unsigned long SENSOR_READ_MS = 2000;
 
-//================ RELAY (MOTOR) ========
-const int relayPin = D1;
-bool motorState = false;
+// Tune these values after observing the raw value in your own installation.
+const int AIR_DANGEROUS = 550;
+const int AIR_EXTREMELY_DANGEROUS = 750;
 
-//================ LED ===================
-const int ledPin = D2;
+Servo dryingServo;
+DHT dht(DHT_PIN, DHT_TYPE);
+
 bool ledState = false;
+bool fanState = false;
+bool coverClosed = false;
+bool lastIrState = HIGH;
+bool lastRainState = false;
+unsigned long lastIrToggleMs = 0;
+unsigned long rainLockoutStartedMs = 0;
+unsigned long lastSensorReadMs = 0;
+float temperatureC = NAN;
+float humidity = NAN;
+int airQuality = 0;
 
-//================ HONG NGOAI ============
-const int irSensor = D7;
-bool lastIRState = HIGH;
-
-//================ GOC SERVO =============
-const int OPEN_ANGLE = 180;
-const int CLOSE_ANGLE = 0;
-
-// trạng thái servo để tránh spam
-bool servoClosed = false;
-
-// debounce IR
-unsigned long lastIRTime = 0;
-
-//========================================
-
-void handleRoot()
-{
-  String html = "<!DOCTYPE html><html><head>";
-  html += "<meta charset='UTF-8'>";
-  html += "<meta name='viewport' content='width=device-width, initial-scale=1'>";
-  html += "<title>IoT Home</title>";
-
-  html += "<style>";
-  html += "body{margin:0;font-family:Arial;background:#e8edf3;}";
-  html += ".container{width:95%;max-width:700px;margin:auto;padding:20px;}";
-  html += "h1{text-align:center;background:#1976D2;color:white;padding:18px;border-radius:12px;}";
-  html += ".card{background:white;border-radius:15px;padding:18px;margin-top:18px;";
-  html += "box-shadow:0 4px 10px rgba(0,0,0,0.15);}";
-  html += ".title{font-size:26px;font-weight:bold;}";
-  html += ".status{font-size:22px;margin-top:10px;font-weight:bold;}";
-  html += ".green{color:#28a745;}";
-  html += ".red{color:#dc3545;}";
-  html += "button{width:160px;height:55px;border:none;";
-  html += "border-radius:10px;font-size:20px;margin:8px;cursor:pointer;}";
-  html += ".on{background:#28a745;color:white;}";
-  html += ".off{background:#dc3545;color:white;}";
-  html += "button:hover{opacity:0.85;}";
-  html += "form{display:inline-block;}";
-  html += "</style>";
-
-  html += "</head><body>";
-
-  html += "<div class='container'>";
-
-  html += "<h1>🏠 IoT Home</h1>";
-
-  // Cảm biến mưa
-  html += "<div class='card'>";
-  html += "<div class='title'>🌧 Thời tiết hôm nay</div>";
-
-  if(digitalRead(rainSensor)==LOW)
-      html += "<div class='status red'>Đang có mưa</div>";
-  else
-      html += "<div class='status green'>Không có mưa</div>";
-
-  html += "</div>";
-
-  // Mái che
-  html += "<div class='card'>";
-  html += "<div class='title'>Sào phơi đồ</div>";
-
-  if(servoClosed)
-      html += "<div class='status red'>Đang đóng</div>";
-  else
-      html += "<div class='status green'>Đang mở</div>";
-
-  html += "</div>";
-
-  // Motor
-  html += "<div class='card'>";
-  html += "<div class='title'>⚙ Quạt</div>";
-
-  if(motorState)
-      html += "<div class='status green'>Đang quay</div>";
-  else
-      html += "<div class='status red'>Đang tắt</div>";
-
-  html += "<form action='/motor/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/motor/off'><button class='off'>TẮT</button></form>";
-
-  html += "</div>";
-
-  // LED
-  html += "<div class='card'>";
-  html += "<div class='title'>💡 Đèn</div>";
-
-  if(ledState)
-      html += "<div class='status green'>Đang bật</div>";
-  else
-      html += "<div class='status red'>Đang tắt</div>";
-
-  html += "<form action='/led/on'><button class='on'>BẬT</button></form>";
-  html += "<form action='/led/off'><button class='off'>TẮT</button></form>";
-
-  html += "</div>";
-
-  html += "</div>";
-
-  html += "</body></html>";
-
-  server.send(200, "text/html", html);
-}
-//================ MOTOR =================
-void motorOn()
-{
-    digitalWrite(relayPin, HIGH);
-    motorState = true;
-
-    server.sendHeader("Location", "/");
-    server.send(303);
+void redirectHome() {
+  server.sendHeader("Location", "/");
+  server.send(303);
 }
 
-void motorOff()
-{
-    digitalWrite(relayPin, LOW);
-    motorState = false;
-
-    server.sendHeader("Location", "/");
-    server.send(303);
+void setLed(bool enabled) {
+  ledState = enabled;
+  digitalWrite(LED_PIN, enabled ? HIGH : LOW);
 }
 
-//================ LED ===================
-void ledOn()
-{
-    digitalWrite(ledPin, HIGH);
-    ledState = true;
-
-    server.sendHeader("Location", "/");
-    server.send(303);
+void setFan(bool enabled) {
+  fanState = enabled;
+  // Change HIGH/LOW here if your relay module is active-LOW.
+  digitalWrite(RELAY_PIN, enabled ? HIGH : LOW);
 }
 
-void ledOff()
-{
-    digitalWrite(ledPin, LOW);
-    ledState = false;
-
-    server.sendHeader("Location", "/");
-    server.send(303);
+void setCover(bool closed) {
+  coverClosed = closed;
+  dryingServo.write(closed ? SERVO_CLOSED_ANGLE : SERVO_OPEN_ANGLE);
+  rainLockoutStartedMs = millis();
 }
 
-//================ SETUP =================
-void setup()
-{
+const char *airLevel() {
+  if (airQuality >= AIR_EXTREMELY_DANGEROUS) return "Cực nguy hiểm";
+  if (airQuality >= AIR_DANGEROUS) return "Nguy hiểm";
+  return "An toàn";
+}
+
+const char *airClass() {
+  if (airQuality >= AIR_EXTREMELY_DANGEROUS) return "extreme";
+  if (airQuality >= AIR_DANGEROUS) return "danger";
+  return "safe";
+}
+
+void sendStatusJson() {
+  String json = "{";
+  json += "\"led\":";
+  json += ledState ? "true" : "false";
+  json += ",\"fan\":";
+  json += fanState ? "true" : "false";
+  json += ",\"rain\":";
+  json += digitalRead(RAIN_PIN) == LOW ? "true" : "false";
+  json += ",\"coverClosed\":";
+  json += coverClosed ? "true" : "false";
+  json += ",\"temperature\":";
+  if (isnan(temperatureC)) json += "null";
+  else json += String(temperatureC, 1);
+  json += ",\"humidity\":";
+  if (isnan(humidity)) json += "null";
+  else json += String(humidity, 1);
+  json += ",\"airQuality\":";
+  json += String(airQuality);
+  json += ",\"airLevel\":\"";
+  json += airLevel();
+  json += "\"";
+  json += ",\"airClass\":\"";
+  json += airClass();
+  json += "\"";
+  json += "}";
+  server.send(200, "application/json; charset=utf-8", json);
+}
+
+void handleRoot() {
+  const char page[] PROGMEM = R"HTML(<!doctype html><html lang="vi"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IoT Home</title><style>
+body{margin:0;background:#eef3f8;color:#182230;font-family:Arial,sans-serif}.wrap{max-width:760px;margin:auto;padding:16px}h1{text-align:center;color:#fff;background:#1769aa;padding:18px;border-radius:12px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:14px}.card{background:#fff;border-radius:12px;padding:16px;box-shadow:0 3px 12px #0002}.value{font-size:1.25rem;font-weight:bold;margin:10px 0}.on,.safe{color:#16833a}.off{color:#c62828}.danger{color:#ed6c02}.extreme{color:#fff;background:#c62828;padding:8px;border-radius:7px;animation:flash .7s infinite}@keyframes flash{50%{opacity:.35}}button{border:0;border-radius:8px;padding:11px 16px;margin-right:7px;color:#fff;font-size:1rem;background:#1769aa;cursor:pointer}button.offbtn{background:#c62828}</style></head><body><main class="wrap">
+<h1>🏠 IoT Home</h1><div class="grid">
+<section class="card"><h2>💡 Đèn</h2><div id="led" class="value">Đang tải...</div><button onclick="setDevice('led',1)">BẬT</button><button class="offbtn" onclick="setDevice('led',0)">TẮT</button></section>
+<section class="card"><h2>🌀 Quạt</h2><div id="fan" class="value">Đang tải...</div><button onclick="setDevice('fan',1)">BẬT</button><button class="offbtn" onclick="setDevice('fan',0)">TẮT</button></section>
+<section class="card"><h2>🌧 Thời tiết / sào phơi</h2><div id="weather" class="value">Đang tải...</div><div id="cover"></div></section>
+<section class="card"><h2>🌡 DHT11</h2><div class="value">Nhiệt độ: <span id="temp">--</span> °C</div><div class="value">Độ ẩm: <span id="hum">--</span> %</div></section>
+<section class="card"><h2>🌬 MQ135</h2><div class="value">Giá trị: <span id="air">--</span></div><div id="airLevel" class="value">Đang tải...</div></section>
+</div></main><script>
+async function setDevice(device,on){await fetch('/'+device+'/'+(on?'on':'off'));update()}
+async function update(){try{const s=await (await fetch('/api/status')).json();
+const state=(v,a,b)=>{const e=document.getElementById(v);e.textContent=s[v]?'Đang '+a:'Đang '+b;e.className='value '+(s[v]?'on':'off')};state('led','bật','tắt');state('fan','quay','tắt');
+document.getElementById('weather').textContent=s.rain?'Đang có mưa':'Không có mưa';document.getElementById('weather').className='value '+(s.rain?'off':'on');document.getElementById('cover').textContent=s.coverClosed?'Sào phơi đang đóng':'Sào phơi đang mở';
+document.getElementById('temp').textContent=s.temperature??'--';document.getElementById('hum').textContent=s.humidity??'--';document.getElementById('air').textContent=s.airQuality;const a=document.getElementById('airLevel');a.textContent=s.airLevel;a.className='value '+s.airClass;
+}catch(e){console.log(e)}}update();setInterval(update,2000);</script></body></html>)HTML";
+  server.send_P(200, "text/html; charset=utf-8", page);
+}
+
+void setup() {
   Serial.begin(115200);
+  pinMode(LED_PIN, OUTPUT); pinMode(RELAY_PIN, OUTPUT); pinMode(BUZZER_PIN, OUTPUT);
+  pinMode(IR_PIN, INPUT_PULLUP); pinMode(RAIN_PIN, INPUT_PULLUP);
+  setLed(false); setFan(false); digitalWrite(BUZZER_PIN, LOW);
+  dht.begin();
+  dryingServo.attach(SERVO_PIN);
+  lastRainState = digitalRead(RAIN_PIN) == LOW;
+  setCover(lastRainState);
 
-  pinMode(rainSensor, INPUT);
-  pinMode(relayPin, OUTPUT);
-  pinMode(ledPin, OUTPUT);
-  pinMode(irSensor, INPUT);
-
-  digitalWrite(relayPin, LOW);
-  digitalWrite(ledPin, LOW);
-
-  myServo.attach(servoPin);
-  myServo.write(OPEN_ANGLE);
-
-  WiFi.softAP(ssid,password);
-
-  server.on("/",handleRoot);
-  server.on("/motor/on",motorOn);
-  server.on("/motor/off",motorOff);
-  server.on("/led/on",ledOn);
-  server.on("/led/off",ledOff);
-
+  WiFi.softAP(ssid, password);
+  server.on("/", HTTP_GET, handleRoot);
+  server.on("/api/status", HTTP_GET, sendStatusJson);
+  server.on("/led/on", HTTP_GET, []() { setLed(true); redirectHome(); });
+  server.on("/led/off", HTTP_GET, []() { setLed(false); redirectHome(); });
+  server.on("/fan/on", HTTP_GET, []() { setFan(true); redirectHome(); });
+  server.on("/fan/off", HTTP_GET, []() { setFan(false); redirectHome(); });
   server.begin();
 }
 
-//================ LOOP ==================
-void loop()
-{
+void loop() {
   server.handleClient();
+  const unsigned long now = millis();
 
-  //========== CẢM BIẾN MƯA ==========
-  bool rain = (digitalRead(rainSensor) == LOW);
-
-  if(rain && !servoClosed)
-  {
-      myServo.write(CLOSE_ANGLE);
-      servoClosed = true;
+  bool irState = digitalRead(IR_PIN);
+  if (lastIrState == HIGH && irState == LOW && now - lastIrToggleMs >= IR_DEBOUNCE_MS) {
+    setLed(!ledState);
+    lastIrToggleMs = now;
   }
-  else if(!rain && servoClosed)
-  {
-      myServo.write(OPEN_ANGLE);
-      servoClosed = false;
-  }
+  lastIrState = irState;
 
-
-  bool irState = digitalRead(irSensor);
-
-  if(lastIRState == HIGH && irState == LOW)
-  {
-      if(millis() - lastIRTime > 300)
-      {
-          ledState = !ledState;
-          digitalWrite(ledPin, ledState);
-          lastIRTime = millis();
-      }
+  // A rain-state change toggles the cover. Further rain signals are ignored for 3 seconds.
+  bool raining = digitalRead(RAIN_PIN) == LOW;
+  if (raining != lastRainState && now - rainLockoutStartedMs >= RAIN_LOCKOUT_MS) {
+    setCover(raining); // rain closes; dry weather opens
+    lastRainState = raining;
   }
 
-  lastIRState = irState;
+  if (now - lastSensorReadMs >= SENSOR_READ_MS) {
+    lastSensorReadMs = now;
+    humidity = dht.readHumidity();
+    temperatureC = dht.readTemperature();
+    airQuality = analogRead(MQ135_PIN);
+    bool hazardous = airQuality >= AIR_DANGEROUS;
+    digitalWrite(BUZZER_PIN, hazardous ? HIGH : LOW);
+  }
 }
